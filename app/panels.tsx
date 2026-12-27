@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Check,
-  File,
+  Share2,
+  File as GenericFile,
   FileText,
   Headphones,
   ImageIcon,
@@ -18,8 +19,9 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
 } from "lucide-react";
-import { bytes } from "./device";
-import type { Item, Transfer } from "../lib/transfer";
+import { bytes, type Platform } from "./device";
+import { shareType } from "../lib/names";
+import type { Item } from "../lib/transfer";
 
 export function Modal({
   title,
@@ -62,14 +64,15 @@ export function Modal({
   );
 }
 
-export function Device({ name }: { name: string }) {
-  const Icon = /iPhone|Android|phone/i.test(name)
-    ? Smartphone
-    : /iPad|tablet/i.test(name)
+export function Device({ os }: { os: Platform }) {
+  const Icon =
+    os === "iPad"
       ? Tablet
-      : /PC/.test(name)
-        ? Monitor
-        : Laptop;
+      : os === "Android" || os === "iPhone"
+        ? Smartphone
+        : os === "Windows" || os === "Linux"
+          ? Monitor
+          : Laptop;
   return <Icon />;
 }
 
@@ -83,7 +86,7 @@ export function FileIcon({ name }: { name: string }) {
         ? [Headphones, "purple"]
         : /^(pdf|doc|docx|txt|md|xlsx|csv)$/.test(ext)
           ? [FileText, "blue"]
-          : [File, "blue"];
+          : [GenericFile, "blue"];
   return (
     <span className={"file-icon " + className}>
       <Icon />
@@ -98,33 +101,78 @@ export function active(i: Item) {
 }
 
 function DownloadLink({ item }: { item: Item }) {
-  const [url, setUrl] = useState("");
+  const [error, setError] = useState(false);
+  const download = useRef<HTMLAnchorElement>(null);
+  const blob = item.saved?.blob;
+  const share = useMemo(() => {
+    if (
+      !blob ||
+      typeof navigator.canShare !== "function" ||
+      typeof navigator.share !== "function"
+    )
+      return;
+    try {
+      const file = new window.File([blob], item.name, {
+        type: shareType(item.name),
+      });
+      if (navigator.canShare({ files: [file] })) return file;
+    } catch {
+      /* Native file sharing is optional. */
+    }
+  }, [blob, item.name]);
   useEffect(() => {
-    if (!item.saved) return;
-    const blob = item.saved.blob;
+    const anchor = download.current;
+    if (!blob || !anchor) return;
     const href = URL.createObjectURL(
       blob.slice(0, blob.size, "application/octet-stream"),
     );
-    setUrl(href);
+    anchor.href = href;
     return () => {
+      anchor.removeAttribute("href");
+      // Let a download already handed to the browser finish after unmount.
       setTimeout(() => URL.revokeObjectURL(href), 60000);
     };
-  }, [item.saved]);
-  return url ? (
-    <a className="button mini" href={url} download={item.name}>
-      <Download />
-      Save
-    </a>
-  ) : null;
+  }, [blob]);
+  return (
+    <>
+      {share && !error && (
+        <button
+          className="icon"
+          title="Share file"
+          aria-label={"Share " + item.name}
+          onClick={async () => {
+            try {
+              await navigator.share({ files: [share] });
+            } catch (e) {
+              if ((e as Error).name !== "AbortError") setError(true);
+            }
+          }}
+        >
+          <Share2 />
+        </button>
+      )}
+      <a className="button mini" ref={download} download={item.name}>
+        <Download />
+        Save
+      </a>
+      {error && (
+        <small role="status" className="share-error">
+          Sharing unavailable. Use Save.
+        </small>
+      )}
+    </>
+  );
 }
 
 export function TransferRow({
   item: i,
-  transfer,
+  pause,
+  cancel,
   remove,
 }: {
   item: Item;
-  transfer?: Transfer;
+  pause: () => void;
+  cancel: () => void;
   remove: () => void;
 }) {
   const sent = i.direction === "sent";
@@ -163,7 +211,7 @@ export function TransferRow({
             <button
               className="icon"
               aria-label={i.status === "paused" ? "Resume" : "Pause"}
-              onClick={() => transfer?.pause(i.id)}
+              onClick={pause}
             >
               {i.status === "paused" ? <Play /> : <Pause />}
             </button>
@@ -172,7 +220,7 @@ export function TransferRow({
             className="icon"
             aria-label="Cancel batch"
             title="Cancel remaining files"
-            onClick={() => transfer?.cancel(i.id)}
+            onClick={cancel}
           >
             <X />
           </button>

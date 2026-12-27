@@ -1,3 +1,5 @@
+import { saneName } from "./names.ts";
+import { toPlatform, type Platform } from "../app/device.ts";
 import type { Relay } from "./relay.ts";
 import { createSink, type Saved, type Sink } from "./storage.ts";
 
@@ -46,15 +48,7 @@ type Receiving = {
 const piece = 16 * 1024,
   block = 512 * 1024,
   windowBytes = block * 6;
-export function saneName(n: string) {
-  return (
-    n
-      .replace(/[\x00-\x1F\x7f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]/g, "_")
-      .trim()
-      .slice(0, 240) || "file"
-  );
-}
-function valid(b: Batch) {
+function valid(b: { id?: unknown; files?: unknown }): b is Batch {
   return (
     typeof b.id === "string" &&
     /^[a-f0-9-]{36}$/.test(b.id) &&
@@ -82,10 +76,11 @@ export class Transfer {
   constructor(
     private ch: RTCDataChannel | Relay,
     name: string,
-    private peer: (name: string) => void,
+    private peer: (name: string, platform: Platform) => void,
     private update: Update,
     private ask: (offer?: Batch) => void,
     private sinkFor: (size: number) => Promise<Sink> = createSink,
+    private platform: Platform = "Other",
   ) {
     ch.binaryType = "arraybuffer";
     ch.bufferedAmountLowThreshold = block;
@@ -103,7 +98,7 @@ export class Transfer {
           ch.close();
         });
     };
-    this.tell({ type: "hello", name });
+    this.tell({ type: "hello", name, platform: this.platform });
   }
   private tell(m: object) {
     if (!this.closed && this.ch.readyState === "open")
@@ -140,7 +135,7 @@ export class Transfer {
       this.paint(b, d, i, status, 0, undefined, error);
   }
   rename(name: string) {
-    this.tell({ type: "hello", name });
+    this.tell({ type: "hello", name, platform: this.platform });
   }
   send(files: File[]) {
     if (this.closed || this.out || !files.length) return false;
@@ -233,9 +228,9 @@ export class Transfer {
         );
   }
 
-  private async control(m: any) {
+  private async control(m: Record<string, unknown>) {
     if (m.type === "hello" && typeof m.name === "string")
-      return this.peer(saneName(m.name).slice(0, 35));
+      return this.peer(saneName(m.name).slice(0, 35), toPlatform(m.platform));
     if (m.type === "offer" && valid(m)) {
       if (this.incoming || m.id === this.out?.batch.id)
         return this.tell({ type: "stop", id: m.id, status: "declined" });
@@ -257,6 +252,7 @@ export class Transfer {
       this.ask(batch);
       return;
     }
+    if (typeof m.id !== "string") return;
     if (m.type === "stop") {
       this.cancel(
         m.id,
@@ -281,6 +277,7 @@ export class Transfer {
         void this.pump();
       } else if (
         m.type === "ack" &&
+        typeof m.bytes === "number" &&
         Number.isSafeInteger(m.bytes) &&
         m.bytes > s.ack &&
         m.bytes <= s.offset

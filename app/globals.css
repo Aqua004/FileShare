@@ -962,3 +962,97 @@ a.button:focus-visible {
   outline: 3px solid #6399ff;
   outline-offset: 2px;
 }
+
+.source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  letter-spacing: -0.02em;
+}
+.heading p {
+  font-size: 0.98rem;
+  margin-top: 7px;
+}
+.top {
+  margin: 36px 0 23px;
+}
+.pair-buttons {
+  display: grid;
+  grid-template-columns: 1.07fr 1fr;
+  gap: 10px;
+}
+.pair-buttons .button {
+  padding: 0 5px;
+  gap: 7px;
+  font-size: 0.91rem;
+}
+.pair-buttons svg.lucide {
+  width: 18px;
+}
+.share-error {
+  width: 100%;
+  text-align: right;
+}
+.entry:has(.share-error) {
+  flex-wrap: wrap;
+}
+@media (max-width: 890px) {
+  .pair-buttons .button {
+    font-size: 0.85rem;
+    gap: 4px;
+  }
+  .pair-buttons {
+    gap: 6px;
+  }
+}
+@media (max-width: 730px) {
+  .top {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+    margin: 22px 0 16px;
+  }
+  .heading {
+    display: contents;
+  }
+  .heading p {
+    grid-row: 2;
+    grid-column: 1/-1;
+    font-size: 0.84rem;
+    margin: 0;
+  }
+  .top .device {
+    grid-area: 1/2;
+    max-width: 43vw;
+    gap: 6px;
+  }
+  .tools {
+    gap: 7px;
+  }
+  .tools i {
+    margin-inline: 3px;
+  }
+  .pair-buttons .button {
+    font-size: 0.9rem;
+    gap: 6px;
+  }
+}
+@media (max-width: 395px) {
+  .top .device {
+    max-width: 45vw;
+    font-size: 0.76rem;
+  }
+  .top .device .pencil {
+    display: none;
+  }
+  .pair-buttons .button {
+    font-size: 0.83rem;
+  }
+  .heading p {
+    font-size: 0.8rem;
+  }
+  .entry .file-detail {
+    min-width: 0;
+  }
+}

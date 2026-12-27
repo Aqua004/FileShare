@@ -14,7 +14,10 @@
     "db:generate": "drizzle-kit generate",
     "test": "node --experimental-transform-types --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
-    "db:local": "node scripts/init-db.mjs"
+    "db:local": "node scripts/init-db.mjs",
+    "build:standalone": "vite build --config self-host/vite.config.mjs",
+    "serve:standalone": "node --experimental-strip-types self-host/server.mjs",
+    "standalone": "npm run build:standalone && npm run serve:standalone"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -69,5 +72,10 @@
     "miniflare": {
       "sharp": "0.35.4"
     }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aqua004/FileShare.git"
   }
 }

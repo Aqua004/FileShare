@@ -1,10 +1,11 @@
-import { exchange, Relay } from "./relay";
+import type { Platform } from "../app/device.ts";
+import { exchange, Relay } from "./relay.ts";
 type Ticket = { code: string; token: string };
 export type Connection =
   | { state: "loading" | "connecting" }
   | { state: "waiting"; code: string }
   | { state: "error"; message: string }
-  | { state: "connected"; name: string; relay: boolean };
+  | { state: "connected"; name: string; platform: Platform; relay: boolean };
 
 const wait = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -84,10 +85,10 @@ export class Pairing {
     this.stop();
     this.change({ state: "error", message: reason });
   }
-  private async poll() {
+  private async poll(guest = false) {
     let retries = 0;
     while (!this.stopped) {
-      await wait(this.peer ? 650 : document.hidden ? 3000 : 1700);
+      await wait(guest ? 650 : globalThis.document?.hidden ? 3000 : 1700);
       if (this.stopped) return;
       try {
         const { sdp } = await api("poll", this.ticket, this.controller.signal);
@@ -97,7 +98,7 @@ export class Pairing {
         if (
           e instanceof Error &&
           e.message.startsWith("Code unavailable") &&
-          !this.peer
+          !guest
         ) {
           this.ticket = undefined;
           return;
@@ -108,8 +109,6 @@ export class Pairing {
   }
 
   private createPeer() {
-    this.change({ state: "connecting" });
-    this.timer = setTimeout(() => this.fail(blocked), 40000);
     const peer = (this.peer = new RTCPeerConnection({
       iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
     }));
@@ -141,9 +140,30 @@ export class Pairing {
     return { peer, open, opened };
   }
   private early: string[] = [];
+  private async negotiate(offer?: string | null) {
+    this.change({ state: "connecting" });
+    this.timer = setTimeout(() => this.fail(blocked), 40000);
+    if (offer !== null && typeof RTCPeerConnection !== "undefined") {
+      try {
+        const { peer, open, opened } = this.createPeer();
+        if (offer === undefined)
+          open(peer.createDataChannel("airparcel-1", { ordered: true }));
+        else await peer.setRemoteDescription({ type: "offer", sdp: offer });
+        return {
+          description: await describe(peer, offer === undefined),
+          opened,
+        };
+      } catch {
+        // WebRTC can be disabled by a browser policy even on secure pages.
+        this.peer?.close();
+        this.peer = undefined;
+      }
+    }
+    return { description: null, opened: undefined };
+  }
   private async activate(
     host: boolean,
-    opened: Promise<RTCDataChannel>,
+    opened: Promise<RTCDataChannel> | undefined,
     key: CryptoKey,
   ) {
     const signal = this.controller.signal;
@@ -154,13 +174,17 @@ export class Pairing {
         if (!mode) await wait(450);
       }
     } else {
-      mode = (await Promise.race([opened, wait(4800)])) ? "direct" : "relay";
+      mode =
+        opened && (await Promise.race([opened, wait(4800)]))
+          ? "direct"
+          : "relay";
       await api("select", { ...this.ticket, mode }, signal);
     }
     if (this.stopped) return;
     const closed = () =>
       this.fail("Device disconnected. Get a new code to pair again.");
     if (mode === "direct") {
+      if (!opened) return closed();
       const channel = await opened;
       if (this.stopped) return;
       if (channel.readyState !== "open") return closed();
@@ -184,31 +208,35 @@ export class Pairing {
   async start(joinCode?: string) {
     const signal = this.controller.signal;
     try {
-      if (
-        !globalThis.crypto?.subtle ||
-        typeof RTCPeerConnection === "undefined"
-      )
+      if (!globalThis.crypto?.subtle || !globalThis.crypto.randomUUID)
         return this.fail(
           "Use Safari, Chrome or Edge on a secure HTTPS connection.",
         );
       if (joinCode) {
-        const { peer, open, opened } = this.createPeer();
+        const rtc = await this.negotiate();
         const keys = await exchange();
-        open(peer.createDataChannel("airparcel-1", { ordered: true }));
+
         const sdp = JSON.stringify({
-          description: await describe(peer, true),
+          description: rtc.description,
           key: keys.publicKey,
         });
         if (this.stopped) return;
         this.ticket = await api("join", { code: joinCode, sdp }, signal);
-        const answer = await this.poll();
+        const answer = await this.poll(true);
         if (!answer || this.stopped) return;
         const remote = JSON.parse(answer);
-        await peer.setRemoteDescription({
-          type: "answer",
-          sdp: remote.description,
-        });
-        await this.activate(false, opened, await keys.derive(remote.key));
+        let direct = rtc.opened;
+        if (direct && remote.description) {
+          try {
+            await this.peer!.setRemoteDescription({
+              type: "answer",
+              sdp: remote.description,
+            });
+          } catch {
+            direct = undefined;
+          }
+        } else direct = undefined;
+        await this.activate(false, direct, await keys.derive(remote.key));
       } else {
         while (!this.stopped) {
           this.change({ state: "loading" });
@@ -218,20 +246,17 @@ export class Pairing {
           this.change({ state: "waiting", code: ticket.code });
           const offer = await this.poll();
           if (!offer || this.stopped) continue;
-          const { peer, opened } = this.createPeer();
+
           const keys = await exchange();
           const remote = JSON.parse(offer);
-          await peer.setRemoteDescription({
-            type: "offer",
-            sdp: remote.description,
-          });
+          const rtc = await this.negotiate(remote.description || null);
           const sdp = JSON.stringify({
-            description: await describe(peer, false),
+            description: rtc.description,
             key: keys.publicKey,
           });
           if (this.stopped) return;
           await api("answer", { ...ticket, sdp }, signal);
-          await this.activate(true, opened, await keys.derive(remote.key));
+          await this.activate(true, rtc.opened, await keys.derive(remote.key));
           break;
         }
       }

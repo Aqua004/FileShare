@@ -43,3 +43,8 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Independent Node deployment
+/standalone-dist/
+*.key
+*.pfx

@@ -1,7 +1,16 @@
 "use client";
-import { useEffect, useRef, useState, type DragEvent } from "react";
+// The standalone build shares these two local SVGs with the Worker.
+/* eslint-disable @next/next/no-img-element */
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
 import {
   CircleHelp,
+  CodeXml,
   Moon,
   Sun,
   Plus,
@@ -23,13 +32,21 @@ import {
   CircleCheck,
 } from "lucide-react";
 import QR from "./qr";
-import { bytes, detect } from "./device";
+import {
+  bytes,
+  detect,
+  deviceName,
+  pairUrl,
+  downloads,
+  type Platform,
+} from "./device";
 import { Modal, FileIcon, Device, TransferRow, Empty, active } from "./panels";
 import { Pairing, type Connection } from "../lib/pairing";
 import { Transfer, type Batch, type Item } from "../lib/transfer";
 import { cleanOldFiles } from "../lib/storage";
 
-type Popup = "help" | "rename" | "join" | "disconnect" | "clear" | null;
+type Popup =
+  "link" | "help" | "rename" | "join" | "disconnect" | "clear" | null;
 const total = (files: { size: number }[]) =>
   bytes(files.reduce((sum, f) => sum + f.size, 0));
 const count = (n: number) => (n === 1 ? "1 file" : n + " files");
@@ -38,6 +55,7 @@ const makeKey = (item: Item) => item.id + "/" + item.index;
 export default function Home() {
   const [dark, setDark] = useState(false);
   const [name, setName] = useState("This device");
+  const [platform, setPlatform] = useState<Platform>("Other");
   const [edit, setEdit] = useState("");
   const [target, setTarget] = useState<Item>();
   const [modal, show] = useState<Popup>(null);
@@ -50,7 +68,7 @@ export default function Home() {
   const [offer, ask] = useState<Batch>();
   const [message, display] = useState("");
   const [selfCode, invalid] = useState(false);
-  const [copied, copiedCode] = useState(false);
+  const [copied, copiedCode] = useState<"code" | "link" | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const pair = useRef<Pairing | undefined>(undefined);
@@ -64,17 +82,17 @@ export default function Home() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       display("");
-      copiedCode(false);
+      copiedCode(null);
     }, 3500);
   }
-  function paint(i: Item) {
+  const paint = useCallback((i: Item) => {
     items.current.set(makeKey(i), i);
     if (!frame.current)
       frame.current = requestAnimationFrame(() => {
         frame.current = 0;
         update(Array.from(items.current.values()));
       });
-  }
+  }, []);
   function clear(which: Item[]) {
     for (const row of which) {
       if (active(row)) continue;
@@ -84,35 +102,47 @@ export default function Home() {
     update(Array.from(items.current.values()));
     show(null);
   }
-  function start(id?: string) {
-    pair.current?.stop();
-    const p = new Pairing(
-      set,
-      (channel, relay) => {
-        set({ state: "connected", relay, name: "Other device" });
-        link.current = new Transfer(
-          channel,
-          nick.current,
-          (peer) => set({ state: "connected", relay, name: peer }),
-          paint,
-          (batch) => {
-            ask(batch);
-            if (batch) {
-              show(null);
-              select("All");
-            }
-          },
-        );
-      },
-      () => {
-        link.current?.end();
-        link.current = undefined;
-        ask(undefined);
-      },
-    );
-    pair.current = p;
-    void p.start(id);
-  }
+  const start = useCallback(
+    (id?: string) => {
+      pair.current?.stop();
+      const p = new Pairing(
+        set,
+        (channel, relay) => {
+          set({
+            state: "connected",
+            relay,
+            name: "Other device",
+            platform: "Other",
+          });
+          show(null);
+          link.current = new Transfer(
+            channel,
+            nick.current,
+            (peer, os) =>
+              set({ state: "connected", relay, name: peer, platform: os }),
+            paint,
+            (batch) => {
+              ask(batch);
+              if (batch) {
+                show(null);
+                select("All");
+              }
+            },
+            undefined,
+            detect(),
+          );
+        },
+        () => {
+          link.current?.end();
+          link.current = undefined;
+          ask(undefined);
+        },
+      );
+      pair.current = p;
+      void p.start(id);
+    },
+    [paint],
+  );
   function rename(value: string) {
     nick.current = value;
     setName(value);
@@ -121,19 +151,20 @@ export default function Home() {
     } catch {}
   }
   useEffect(() => {
-    let device = detect();
-    try {
-      device = localStorage.getItem("airparcel.device") || device;
-      setDark(localStorage.getItem("airparcel.theme") === "dark");
-    } catch {}
-    rename(device);
-    const url = new URL(location.href);
-    const join = url.searchParams.get("join") || "";
-    if (join) history.replaceState(null, "", location.pathname);
-    const boot = setTimeout(
-      () => start(/^\d{6}$/.test(join) ? join : undefined),
-      0,
-    );
+    const boot = setTimeout(() => {
+      const os = detect();
+      setPlatform(os);
+      let previous = null;
+      try {
+        previous = localStorage.getItem("airparcel.device");
+        setDark(localStorage.getItem("airparcel.theme") === "dark");
+      } catch {}
+      rename(deviceName(os, previous));
+      const url = new URL(location.href);
+      const join = url.searchParams.get("join") || "";
+      if (join) history.replaceState(history.state, "", location.pathname);
+      start(/^\d{6}$/.test(join) ? join : undefined);
+    }, 0);
     void cleanOldFiles();
     const leaving = (e: BeforeUnloadEvent) => {
       if (
@@ -158,7 +189,7 @@ export default function Home() {
       window.removeEventListener("pagehide", stop);
       window.removeEventListener("pageshow", restore);
     };
-  }, []);
+  }, [start]);
 
   const busy = rows.some(active);
   useEffect(() => {
@@ -198,6 +229,25 @@ export default function Home() {
       return notice("Zip folders before sending them.");
     add(Array.from(e.dataTransfer.files));
   }
+  async function copyPair(kind: "code" | "link") {
+    if (connection.state !== "waiting") return;
+    const value =
+      kind === "code"
+        ? connection.code
+        : pairUrl(location.origin, connection.code);
+    try {
+      await navigator.clipboard.writeText(value);
+      copiedCode(kind);
+      notice(
+        kind === "code"
+          ? "Pairing code copied"
+          : "Pairing link copied. Open it on your other device.",
+      );
+    } catch {
+      if (kind === "link") show("link");
+      else notice("Select the six digits to copy your code.");
+    }
+  }
   function enter() {
     invalid(false);
     typeCode("");
@@ -230,6 +280,16 @@ export default function Home() {
             Airparcel
           </div>
           <div className="tools">
+            <a
+              className="help source"
+              aria-label="Source code on GitHub"
+              href="https://github.com/Aqua004/FileShare"
+              target="_blank"
+              rel="noreferrer"
+            >
+              <CodeXml />
+              <span>Source code</span>
+            </a>
             <button
               className="help"
               onClick={() => show("help")}
@@ -260,7 +320,10 @@ export default function Home() {
 
       <main className="wrap">
         <div className="top row">
-          <h1>File transfer</h1>
+          <div className="heading">
+            <h1>File transfer</h1>
+            <p>Share between Mac, Windows, Android and iPhone.</p>
+          </div>
           <button
             className="device"
             aria-label={"Rename this device, " + name}
@@ -269,7 +332,7 @@ export default function Home() {
               show("rename");
             }}
           >
-            <Device name={name} />
+            <Device os={platform} />
             <span>{name}</span>
             <Pencil className="pencil" />
           </button>
@@ -391,9 +454,9 @@ export default function Home() {
                     <RefreshCw />
                   </button>
                 </div>
-                <p>Scan with your phone to connect</p>
+                <p>Scan with a phone or use the code below.</p>
                 <div className="qr">
-                  <QR value={location.origin + "/?join=" + connection.code} />
+                  <QR value={pairUrl(location.origin, connection.code)} />
                 </div>
                 <div className="digits">
                   <span>
@@ -403,23 +466,24 @@ export default function Home() {
                     className="icon"
                     title="Copy code"
                     aria-label="Copy code"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(connection.code);
-                        copiedCode(true);
-                        notice("Pairing code copied");
-                      } catch {
-                        notice("Select the six digits to copy your code.");
-                      }
-                    }}
+                    onClick={() => void copyPair("code")}
                   >
-                    {copied ? <Check /> : <Copy />}
+                    {copied === "code" ? <Check /> : <Copy />}
                   </button>
                 </div>
-                <button className="button wide" onClick={enter}>
-                  <Keyboard />
-                  Enter a code
-                </button>
+                <div className="pair-buttons">
+                  <button className="button" onClick={enter}>
+                    <Keyboard />
+                    Enter code
+                  </button>
+                  <button
+                    className="button"
+                    onClick={() => void copyPair("link")}
+                  >
+                    {copied === "link" ? <Check /> : <Link2 />}
+                    {copied === "link" ? "Copied" : "Copy link"}
+                  </button>
+                </div>
               </>
             ) : connected ? (
               <>
@@ -432,7 +496,7 @@ export default function Home() {
                 </div>
                 <div className="state">
                   <span className="device-icon">
-                    <Device name={connection.name} />
+                    <Device os={connection.platform} />
                     <CircleCheck />
                   </span>
                   <h2>{connection.name}</h2>
@@ -511,7 +575,8 @@ export default function Home() {
               <TransferRow
                 item={i}
                 key={makeKey(i)}
-                transfer={link.current}
+                pause={() => link.current?.pause(i.id)}
+                cancel={() => link.current?.cancel(i.id)}
                 remove={() => closable(i)}
               />
             ))
@@ -565,7 +630,10 @@ export default function Home() {
               </div>
             ))}
           </div>
-          <p>Accept only files you expect. Tap Save when each file arrives.</p>
+          <p>
+            Accept only files you expect. Select Save when each file arrives.{" "}
+            {downloads(platform)}
+          </p>
           <div className="actions">
             <button
               className="button"
@@ -588,34 +656,36 @@ export default function Home() {
             <div>
               <strong>Open Airparcel on both devices</strong>
               <p>
-                Sign in with the same account. Use Safari on iPhone and Edge or
-                Chrome on Windows. A shared private Wi-Fi network works best.
+                Use the same sign-in on both devices. Try Safari or Chrome on
+                Mac, Chrome or Edge on Windows, Chrome on Android, or Safari on
+                iPhone.
               </p>
             </div>
             <ScanLine />
             <div>
               <strong>Pair once</strong>
               <p>
-                Scan the QR code with your iPhone Camera, or select Enter a code
-                and type the six digits shown on the other screen. Codes refresh
-                after 10 minutes.
+                On one device, choose Enter code and type the six digits from
+                the other screen. You can also scan the QR code or use Copy link
+                and open it on the second device. Keep the link private. Codes
+                expire in 10 minutes.
               </p>
             </div>
             <Files />
             <div>
               <strong>Choose files and send</strong>
               <p>
-                Choose up to 100 files, then press Send. Accept on the receiving
-                device and keep both screens awake until the transfer finishes.
+                Choose up to 100 files and press Send. Accept on the other
+                device and keep both screens awake. Either device can send again
+                without pairing a second time.
               </p>
             </div>
             <Download />
             <div>
               <strong>Save your downloads</strong>
               <p>
-                Tap Save for each file before leaving. On iPhone, check Files →
-                Downloads. Large files need room for both a temporary copy and
-                the download.
+                Select Save for each file before leaving. {downloads(platform)}{" "}
+                Allow space for both a temporary copy and the download.
               </p>
             </div>
           </div>
@@ -628,6 +698,22 @@ export default function Home() {
           <button className="button wide primary" onClick={() => show(null)}>
             Got it
           </button>
+        </Modal>
+      ) : modal === "link" ? (
+        <Modal title="Pairing link" onClose={() => show(null)}>
+          {connection.state === "waiting" ? (
+            <>
+              <p>Copy this private link and open it on your other device.</p>
+              <input
+                aria-label="Pairing link"
+                readOnly
+                value={pairUrl(location.origin, connection.code)}
+                onFocus={(e) => e.target.select()}
+              />
+            </>
+          ) : (
+            <p>This link is no longer active.</p>
+          )}
         </Modal>
       ) : modal === "join" ? (
         <Modal title="Enter a code" onClose={() => show(null)}>

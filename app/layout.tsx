@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 export const metadata: Metadata = {
   title: "Airparcel • File transfer",
-  description: "Pair two devices to share files directly in your browser.",
+  description:
+    "Send files both ways between Mac, Windows, Android and iPhone in your browser.",
   icons: { icon: "/favicon.svg" },
   referrer: "no-referrer",
 };
